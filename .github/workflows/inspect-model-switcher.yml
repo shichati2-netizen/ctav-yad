@@ -1,0 +1,19 @@
+name: Inspect model switcher source
+on:
+  push:
+    branches: [feature/model-switcher-update]
+    paths: ['.github/workflows/inspect-model-switcher.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          unzip -q self-training-hebrew-handwriting-ocr.zip -d srczip
+          find srczip/src -type f | sort
+          for f in srczip/src/lib/mishkefet/engine.ts srczip/src/app/page.tsx srczip/src/app/api/mishkefet/route.ts srczip/src/components/TranscriberApp.tsx; do
+            if test -f "$f"; then echo "===== $f ====="; cat "$f"; fi
+          done
+          find srczip/src/app/api -name route.ts | while read f; do if grep -q 'mishkefet' "$f"; then echo "===== $f ====="; cat "$f"; fi; done
