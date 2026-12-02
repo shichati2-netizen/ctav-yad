@@ -52,6 +52,12 @@ function Safe-Path([string]$relative,[string]$base){
   }
   return $target
 }
+function File-SHA256([string]$filename){
+  $hash=[Security.Cryptography.SHA256]::Create()
+  $stream=[IO.File]::OpenRead($filename)
+  try{return [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','').ToLowerInvariant()}
+  finally{$stream.Dispose();$hash.Dispose()}
+}
 function Read-ZipText($entry){
   if(-not $entry -or $entry.Length -gt 32MB){throw 'Missing or invalid update metadata'}
   $reader=[IO.StreamReader]::new($entry.Open())
@@ -132,6 +138,10 @@ function Run-Update{
     $versions.Text="גרסה נוכחית: $current    |    גרסה חדשה: $($new.version)"
     if($Mode -eq 'online' -and $new.version -ne $targetVersion){throw 'Release and manifest versions differ'}
     if($current -match '^v1\.0\.\d+$' -and [version]$new.version.Substring(1) -le [version]$current.Substring(1)){throw 'Update must be newer than the installed version'}
+    if($Mode -eq 'local'){
+      $answer=[Windows.Forms.MessageBox]::Show($form,"לעדכן מגרסה $current לגרסה $($new.version)?",'KtavYad',[Windows.Forms.MessageBoxButtons]::OKCancel)
+      if($answer -ne 'OK'){$status.Text='העדכון בוטל.';return}
+    }
     $baseEntry=$archive.GetEntry('KtavYad/update-base.txt')
     if($baseEntry -and (Read-ZipText $baseEntry).Trim() -ne $current){throw 'This differential update requires a different base version. Use the full ZIP.'}
     $stage=Join-Path $work 'stage';$backup=Join-Path $work 'backup'
@@ -140,13 +150,14 @@ function Run-Update{
     $i=0;$count=$new.files.Count
     foreach($f in $new.files){
       $i++
-      $dest=Safe-Path $f.path $root
-      $item=Get-Item -LiteralPath $dest -ErrorAction SilentlyContinue
+      $dest=[IO.Path]::GetFullPath((Join-Path $root ($f.path.Replace('/','\'))))
       $same=$false
-      if($item -and -not $item.PSIsContainer -and $item.Length -eq $f.size){
-        $same=((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -eq $f.sha256)
+      if([IO.File]::Exists($dest)){
+        $item=[IO.FileInfo]::new($dest)
+        if($item.Length -eq $f.size){$same=((File-SHA256 $dest) -eq $f.sha256)}
       }
       if(-not $same){
+        [void](Safe-Path $f.path $root)
         $entry=$archive.GetEntry('KtavYad/'+$f.path)
         if(-not $entry -or $entry.Length -ne $f.size){throw "Missing changed file $($f.path). Use full ZIP to repair the installation."}
         $changes.Add($f)
@@ -198,7 +209,7 @@ function Run-Update{
       }
       throw $failure
     }
-    Progress-Update 100 "העדכון הושלם! $($new.version) — עודכנו $($changes.Count) קבצים בלבד."
+    Progress-Update 100 "העדכון הושלם! $($new.version) — עודכנו $($changes.Count) קבצים בלבד. ניתן להפעיל מחדש."
   }catch{
     $status.Text="העדכון נכשל: "+$_.Exception.Message
     if($keepBackup){$status.Text+=" — גיבוי לשחזור: $backup"}
