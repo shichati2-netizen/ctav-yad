@@ -316,7 +316,7 @@ Invoke-Checked "npm" @("install", "--save-dev", "electron", "electron-builder", 
 
 # The Electron launcher is small; the complete unpacked app is stored in resources/app.
 $pkg = Get-Content package.json -Raw | ConvertFrom-Json
-if (-not $pkg.version) { $pkg | Add-Member -NotePropertyName version -NotePropertyValue "1.0.0" -Force }
+$pkg | Add-Member -NotePropertyName version -NotePropertyValue ("1.0." + $env:GITHUB_RUN_NUMBER) -Force
 $pkg | Add-Member -NotePropertyName main -NotePropertyValue "electron-main.cjs" -Force
 $dist = Join-Path $env:GITHUB_WORKSPACE "dist"
 if (Test-Path $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
@@ -344,7 +344,8 @@ $pkg | Add-Member -NotePropertyName build -NotePropertyValue $buildConfig -Force
 $pkg | ConvertTo-Json -Depth 100 | Set-Content package.json -Encoding utf8
 
 @'
-const { app, BrowserWindow, dialog } = require("electron");
+const { app, BrowserWindow, dialog, Menu } = require("electron");
+const os = require("node:os");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const net = require("node:net");
@@ -535,10 +536,45 @@ async function waitForServer(url, logFile) {
   }
   throw new Error("השרת המקומי לא עלה בזמן. יומן: "+logFile);
 }
+async function openUpdater(mode) {
+  if (quitting) return;
+  const root = path.dirname(path.dirname(process.execPath));
+  const updater = path.join(root, "Update-KtavYad.ps1");
+  if (!fs.existsSync(updater)) {
+    dialog.showErrorBox("עדכון תוכנה", "קובץ מנגנון העדכון חסר. יש להוריד חבילה מלאה.");
+    return;
+  }
+  const result = await dialog.showMessageBox(mainWindow, {type:"question",title:"עדכון תוכנה",message:"כדי לבצע עדכון התוכנה תיסגר. לפתוח את חלון העדכון?",buttons:["עדכון","ביטול"],defaultId:1,cancelId:1});
+  if (result.response !== 0) return;
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(),"ktavyad-update-"));
+  const script = path.join(temp,"Update-KtavYad.ps1");
+  fs.copyFileSync(updater,script);
+  const q = value => "'" + String(value).replace(/'/g,"''") + "'";
+  const command = "& " + q(script) + " -Root " + q(root) + " -Mode " + q(mode) + " -AppPid " + process.pid + " -ServerPid " + (serverProcess?.pid || 0);
+  const child = spawn("powershell.exe",["-NoProfile","-STA","-ExecutionPolicy","Bypass","-EncodedCommand",Buffer.from(command,"utf16le").toString("base64")],{detached:true,windowsHide:true,stdio:"ignore"});
+  child.once("error",e=>dialog.showErrorBox("עדכון תוכנה",e.message));
+  child.once("spawn",()=>{child.unref();app.quit()});
+}
+function setUpdateMenu() {
+  const run = mode => {openUpdater(mode).catch(e=>dialog.showErrorBox("עדכון תוכנה",e.message))};
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    {label:"עדכון וגרסה",submenu:[
+      {label:"גרסה נוכחית: v"+app.getVersion(),enabled:false},
+      {type:"separator"},
+      {label:"בדוק והורד עדכון",click:()=>run("online")},
+      {label:"עדכן מקובץ ZIP מקומי",click:()=>run("local")},
+      {type:"separator"},
+      {role:"quit",label:"יציאה"}
+    ]},
+    {label:"תצוגה",submenu:[{role:"reload",label:"רענן"},{role:"togglefullscreen",label:"מסך מלא"}]}
+  ]));
+}
 app.whenReady().then(async()=>{
   mainWindow=new BrowserWindow({width:1280,height:900,minWidth:900,minHeight:650,show:process.env.CTAV_SMOKE_TEST!=="1" || !!process.env.CTAV_SMOKE_TEST_PICKER_MARKER,
-    autoHideMenuBar:true,title:"כתב יד",backgroundColor:"#111827",
+    autoHideMenuBar:false,title:"כתב יד — v"+app.getVersion(),backgroundColor:"#111827",
     webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true}});
+  setUpdateMenu();
+  mainWindow.on("page-title-updated",event=>{event.preventDefault();mainWindow.setTitle("כתב יד — v"+app.getVersion())});
   try{
     const splash="<!doctype html><html lang='he' dir='rtl'><meta charset='utf-8'><title>כתב יד</title>" +
       "<style>body{margin:0;height:100vh;display:grid;place-items:center;background:#111827;color:#f8fafc;font-family:Segoe UI,Arial}" +
