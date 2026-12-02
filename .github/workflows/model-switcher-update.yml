@@ -1,0 +1,119 @@
+name: Publish model switcher update only
+on:
+  push:
+    branches: [feature/model-switcher-update]
+    paths: ['.github/workflows/model-switcher-update.yml','scripts/model-switcher.cjs']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ctav-model-switcher-update
+  cancel-in-progress: true
+jobs:
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_TAG: v1.0.67
+      UPDATE_TAG: model-switcher-update-v1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Obtain original portable build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download $env:BASE_TAG --repo $env:GITHUB_REPOSITORY --pattern KtavYad-Windows.zip
+          if ($LASTEXITCODE) { throw 'Base release download failed' }
+          Expand-Archive KtavYad-Windows.zip -DestinationPath original -Force
+      - name: Construct update against exact released launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = 'original/KtavYad/Application/resources/app'
+          $main = Join-Path $app 'electron-main.cjs'
+          if (!(Test-Path -LiteralPath $main)) { throw 'Released launcher path not found' }
+          $baseHash = (Get-FileHash $main -Algorithm SHA256).Hash
+          $text = Get-Content $main -Raw
+          $old = 'await mainWindow.loadURL(baseUrl)'
+          if ([regex]::Matches($text,[regex]::Escape($old)).Count -ne 1) { throw 'Released launcher does not contain exactly one expected loadURL anchor' }
+          $replacement = 'await mainWindow.loadURL(await require("./model-switcher.cjs").attach({mainWindow,dataRoot,appRoot,baseUrl}))'
+          $text = $text.Replace($old,$replacement)
+          New-Item -ItemType Directory -Force update/payload | Out-Null
+          Set-Content update/payload/electron-main.cjs $text -Encoding utf8
+          Copy-Item scripts/model-switcher.cjs update/payload/model-switcher.cjs
+          node --check update/payload/electron-main.cjs
+          if ($LASTEXITCODE) { throw 'Launcher syntax invalid' }
+          node --check update/payload/model-switcher.cjs
+          if ($LASTEXITCODE) { throw 'Switcher syntax invalid' }
+          $baseHash | Set-Content update/base.sha256 -Encoding ascii
+          @'
+          param([string]$Root)
+          $ErrorActionPreference = 'Stop'
+          if (!$Root) {
+            Add-Type -AssemblyName System.Windows.Forms
+            $picker = New-Object System.Windows.Forms.FolderBrowserDialog
+            $picker.Description = 'Select the extracted KtavYad folder (contains Application)'
+            if ($picker.ShowDialog() -ne 'OK') { exit }
+            $Root = $picker.SelectedPath
+          }
+          $app = Join-Path $Root 'Application/resources/app'
+          if (!(Test-Path (Join-Path $app 'electron-main.cjs'))) { $app = Join-Path $Root 'resources/app' }
+          $main = Join-Path $app 'electron-main.cjs'
+          if (!(Test-Path $main)) { throw 'KtavYad launcher not found. Choose the KtavYad or Application folder.' }
+          if (Get-Process -Name KtavYad -ErrorAction SilentlyContinue) { throw 'Close KtavYad before installing the update.' }
+          $expected = (Get-Content (Join-Path $PSScriptRoot 'base.sha256') -Raw).Trim()
+          if ((Get-FileHash $main -Algorithm SHA256).Hash -ne $expected) { throw 'This update is for the original v1.0.67 launcher only. No files were changed.' }
+          $backup = "$main.pre-model-switcher.bak"
+          if (Test-Path $backup) { throw 'A previous backup exists. Restore it before applying again.' }
+          $helper = Join-Path $app 'model-switcher.cjs'
+          if (Test-Path $helper) { throw 'An existing model switcher is present; no files were changed.' }
+          Copy-Item $main $backup
+          try {
+            Copy-Item (Join-Path $PSScriptRoot 'payload/model-switcher.cjs') $helper -ErrorAction Stop
+            Copy-Item (Join-Path $PSScriptRoot 'payload/electron-main.cjs') $main -Force -ErrorAction Stop
+            if ((Get-FileHash $main).Hash -ne (Get-FileHash (Join-Path $PSScriptRoot 'payload/electron-main.cjs')).Hash) { throw 'Copy verification failed' }
+          } catch {
+            Copy-Item $backup $main -Force
+            Remove-Item $helper -Force -ErrorAction SilentlyContinue
+            throw
+          }
+          Write-Host 'Update applied. Start KtavYad.exe. Original launcher backup retained.'
+          '@ | Set-Content update/Install-Update.ps1 -Encoding utf8
+          @'
+          @echo off
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0Install-Update.ps1"
+          pause
+          '@ | Set-Content update/Install-Update.cmd -Encoding ascii
+          @'
+          Experimental model switcher for KtavYad v1.0.67 ONLY.
+          Close KtavYad, extract this ZIP, run Install-Update.cmd, select the original KtavYad folder.
+          Use the side Settings button to select line_int8.onnx or line_large_int8.onnx with charset.json alongside.
+          Keep the Mishkefet backbone for fallback. TrOCR uses experimental greedy CTC without LM fusion or self-training.
+          To restore, close the app, replace resources/app/electron-main.cjs with electron-main.cjs.pre-model-switcher.bak and delete model-switcher.cjs.
+          This update preserves existing data, documents, and model files. GLM-OCR is not supported.
+          '@ | Set-Content update/README.txt -Encoding utf8
+          Compress-Archive -Path update/* -DestinationPath KtavYad-Model-Switcher-Update.zip -Force
+      - name: Verify bundled dependencies and installer against copy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'original/KtavYad'
+          foreach ($p in @('Application/resources/runtime/node_modules/onnxruntime-node/package.json','Application/resources/runtime/node_modules/jpeg-js/package.json')) {
+            if (!(Test-Path (Join-Path $base $p))) { throw "Missing runtime dependency $p" }
+          }
+          & ./update/Install-Update.ps1 -Root $base
+          if (!(Test-Path "$base/Application/resources/app/model-switcher.cjs")) { throw 'Installer failed to copy helper' }
+          if (!(Test-Path "$base/Application/resources/app/electron-main.cjs.pre-model-switcher.bak")) { throw 'Installer failed to retain backup' }
+          if ((Get-FileHash "$base/Application/resources/app/electron-main.cjs").Hash -ne (Get-FileHash update/payload/electron-main.cjs).Hash) { throw 'Patched launcher mismatch' }
+      - name: Publish update only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release view $env:UPDATE_TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { throw 'Update tag already exists; refusing overwrite' }
+          gh release create $env:UPDATE_TAG KtavYad-Model-Switcher-Update.zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'KtavYad v1.0.67 - experimental model switcher update only' --prerelease --latest=false --notes 'Update-only package for original v1.0.67. Side settings and experimental TrOCR Base/Large, plus existing Mishkefet. No model files included. Installation and syntax checks are performed; recognition quality and interactive Windows behavior still need manual validation. No full application build included.'
+          if ($LASTEXITCODE) { throw 'Release upload failed' }
