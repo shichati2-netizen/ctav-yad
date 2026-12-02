@@ -1,0 +1,68 @@
+name: Publish full Windows package with verified GLM v4
+on:
+  push:
+    branches: [feature/model-switcher-update]
+    paths: ['.github/workflows/glm-v4-full.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: glm-v4-full
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v1.0.68
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Apply published and tested v4 update to original portable package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) { throw 'Target tag already exists; refusing overwrite' }
+          gh release download v1.0.67 --pattern KtavYad-Windows.zip --dir base
+          if ($LASTEXITCODE) { throw 'Base unavailable' }
+          gh release download model-switcher-update-v4-glm --pattern KtavYad-Model-Switcher-Update.zip --dir patch
+          if ($LASTEXITCODE) { throw 'Verified update unavailable' }
+          Expand-Archive base/KtavYad-Windows.zip dist
+          Expand-Archive patch/KtavYad-Model-Switcher-Update.zip patch/extracted
+          & ./patch/extracted/Install-Update.ps1 -Root dist/KtavYad
+          $app='dist/KtavYad/Application/resources/app'
+          foreach ($name in @('electron-main.cjs','model-switcher.cjs','glm-exp41-worker.py','Update-KtavYad.ps1')) {
+            if ((Get-FileHash "$app/$name").Hash -ne (Get-FileHash "patch/extracted/payload/$name").Hash) { throw "Payload mismatch: $name" }
+          }
+          node --check "$app/electron-main.cjs"
+          if ($LASTEXITCODE) { throw 'Invalid launcher' }
+          node --check "$app/model-switcher.cjs"
+          if ($LASTEXITCODE) { throw 'Invalid switcher' }
+          Remove-Item "$app/*.bak" -Force
+          Add-Content dist/KtavYad/README-Model.txt 'GLM-OCR Hebrew exp41: download model and runtime from https://github.com/shichati2-netizen/-22/releases/tag/glm-exp41-hebrew-native-20261202 ; extract side by side, select GLM in settings, choose config.json, activate.'
+      - name: Generate manifest and standalone updater
+        shell: pwsh
+        run: ./scripts/New-UpdateAssets.ps1 -PackageRoot dist/KtavYad -Version $env:TAG
+      - name: Package and verify full Windows ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip=Join-Path $PWD 'dist/KtavYad-Windows.zip'
+          [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path dist/KtavYad).Path,$zip,[IO.Compression.CompressionLevel]::Fastest,$true)
+          $archive=[IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            foreach ($name in @('Application/KtavYad.exe','Application/resources/app/electron-main.cjs','Application/resources/app/model-switcher.cjs','Application/resources/app/glm-exp41-worker.py','update-manifest.json')) {
+              if (!$archive.GetEntry("KtavYad/$name")) { throw "Missing $name" }
+            }
+            if ($archive.Entries | Where-Object {$_.FullName -match '\.safetensors$|backbone\.fp16\.onnx$|GLM-OCR-Runtime/'}) { throw 'Model must remain separate' }
+          } finally { $archive.Dispose() }
+      - name: Publish regular full release without model duplication
+        shell: pwsh
+        run: |
+          gh release create $env:TAG dist/KtavYad-Windows.zip dist/update-manifest.json dist/KtavYad-Standalone-Updater.zip --target $env:GITHUB_SHA --title "KtavYad $env:TAG - GLM Hebrew exp41" --notes 'Full Windows portable package based on v1.0.67 and verified v4 patch. Original GLM model and runtime are separate: https://github.com/shichati2-netizen/-22/releases/tag/glm-exp41-hebrew-native-20261202 . Existing v1.0.67 users can install the small v4 patch instead. No models republished.'
+          if ($LASTEXITCODE) { throw 'Release failed' }
