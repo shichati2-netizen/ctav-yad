@@ -185,6 +185,24 @@ try {
   if ($ready.ready -ne $true) {
     throw "The packaged EXE could not initialize the ONNX model: $($ready.error)"
   }
+  # Exercise the new streaming endpoint using two small, valid JPEG line images.
+  $pdfWorker=Invoke-WebRequest -Uri "$baseUrl/pdfjs/pdf.worker.min.mjs" -TimeoutSec 30
+  if($pdfWorker.StatusCode -ne 200 -or $pdfWorker.RawContentLength -lt 10000){throw "Local PDF worker missing"}
+  Add-Type -AssemblyName System.Drawing
+  $bitmap=[Drawing.Bitmap]::new(300,64)
+  $graphics=[Drawing.Graphics]::FromImage($bitmap)
+  $memory=[IO.MemoryStream]::new()
+  try{
+    $graphics.Clear([Drawing.Color]::White)
+    $graphics.DrawLine([Drawing.Pens]::Black,15,20,285,42)
+    $bitmap.Save($memory,[Drawing.Imaging.ImageFormat]::Jpeg)
+    $b64=[Convert]::ToBase64String($memory.ToArray())
+  }finally{$graphics.Dispose();$bitmap.Dispose();$memory.Dispose()}
+  $body=@{stream=$true;lines=@(@{imageBase64=$b64},@{imageBase64=$b64})} | ConvertTo-Json -Depth 5 -Compress
+  $response=Invoke-WebRequest -Uri "$baseUrl/api/recognize" -Method Post -ContentType "application/json" -Body $body -TimeoutSec 300
+  $events=@(($response.Content -split '\r?\n') | Where-Object {$_.Trim()} | ForEach-Object {$_ | ConvertFrom-Json})
+  if($events.Count -ne 3 -or $events[-1].done -ne $true -or $events[0].error -or $events[1].error -or $null -eq $events[0].text -or $null -eq $events[1].text){throw "Streaming recognition did not return two results and completion"}
+  Write-Host "STREAMING OCR AND LOCAL PDF WORKER SMOKE TEST PASSED"
   Write-Host "PACKAGED EXE SMOKE TEST PASSED: first-run picker, Electron, local server, Hebrew UI, JSON readiness API, external model and ONNX native runtime."
 
   # Regression test for existing PGlite databases that contain all app tables
