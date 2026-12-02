@@ -1,4 +1,4 @@
-﻿param([string]$Root=$PSScriptRoot,[ValidateSet('online','local')][string]$Mode='local',[int]$AppPid=0,[int]$ServerPid=0,[string]$TestZip="")
+﻿param([string]$Root=$PSScriptRoot,[ValidateSet('online','local')][string]$Mode='local',[int]$AppPid=0,[int]$ServerPid=0,[string]$TestZip="",[switch]$SelectInstallation)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -6,6 +6,13 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.Net.Http
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+if($SelectInstallation){
+  $installPicker=New-Object Windows.Forms.OpenFileDialog
+  $installPicker.Filter='KtavYad.exe|KtavYad.exe'
+  $installPicker.Title='בחר את KtavYad.exe מתוך התוכנה שכבר קיימת במחשב'
+  if($installPicker.ShowDialog() -ne 'OK'){return}
+  $Root=Split-Path -Parent (Split-Path -Parent $installPicker.FileName)
+}
 $root=[IO.Path]::GetFullPath($Root).TrimEnd('\')
 $manifestPath=Join-Path $root 'update-manifest.json'
 $old=$null
@@ -38,7 +45,7 @@ function Progress-Update([int]$percent,[string]$message){
 }
 function Valid-Relative([string]$p){
   return ($p -match '^(Application/[^/].*|README-Model\.txt|Update-KtavYad\.ps1)$' -and
-    $p -notmatch '[\\:\x00-\x1f<>|?*"]|(^|/)\.{1,2}(/|$)|//|[. ](/|$)|^Application/(models|KtavYad-Data|data)(/|$)|(^|/)backbone\.fp16\.onnx$')
+    $p -notmatch '[\\:\x00-\x1f<>|?*"]|(^|/)\.{1,2}(/|$)|//|[. ](/|$)|^Application/(models|KtavYad-Data|data|resources/runtime/data)(/|$)|(^|/)backbone\.fp16\.onnx$')
 }
 function Safe-Path([string]$relative,[string]$base){
   if(-not (Valid-Relative $relative)){throw "Unsafe managed path: $relative"}
@@ -106,6 +113,11 @@ function Run-Update{
     if(-not (Test-Path -LiteralPath (Join-Path $root 'Application/KtavYad.exe'))){throw 'KtavYad application folder not found'}
     foreach($idToWait in @($AppPid,$ServerPid)){
       if($idToWait -gt 0){$proc=Get-Process -Id $idToWait -ErrorAction SilentlyContinue;if($proc -and -not $proc.WaitForExit(30000)){throw 'Close KtavYad before updating'}}
+    }
+    if(-not $TestZip){
+      $exePath=Join-Path $root 'Application/KtavYad.exe'
+      $running=@(Get-Process -Name KtavYad -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exePath })
+      if($running.Count){throw 'סגור את תוכנת כתב יד לחלוטין והפעל את העדכון שוב.'}
     }
     $lockPath=Join-Path $root '.update.lock'
     $lock=[IO.File]::Open($lockPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
