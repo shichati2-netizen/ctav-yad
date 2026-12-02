@@ -22,9 +22,11 @@ function Zip($zipPath,$base,$paths,$from){
     foreach($p in @($paths)+@('update-manifest.json')){
       [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $base $p),('KtavYad/'+$p))
     }
-    $entry=$zip.CreateEntry('KtavYad/update-base.txt')
-    $writer=[IO.StreamWriter]::new($entry.Open())
-    try{$writer.Write($from)}finally{$writer.Dispose()}
+    if($from){
+      $entry=$zip.CreateEntry('KtavYad/update-base.txt')
+      $writer=[IO.StreamWriter]::new($entry.Open())
+      try{$writer.Write($from)}finally{$writer.Dispose()}
+    }
   }finally{$zip.Dispose()}
 }
 $exe='Application/KtavYad.exe'
@@ -58,5 +60,19 @@ try{
   $failed=$false
   try{& (Join-Path $PSScriptRoot 'Update-KtavYad.ps1') -Root $install -TestZip $bad}catch{$failed=$true}
   if(-not $failed -or [IO.File]::ReadAllText((Join-Path $install $exe)) -ne 'new exe'){throw 'Corrupt ZIP was not safely rejected'}
+  # Existing portable installation without any updater or manifest.
+  $legacy=Join-Path $root 'legacy'
+  Put $legacy $exe 'legacy exe';Put $legacy $server 'old server';Put $legacy $unchanged 'unchanged'
+  Put $legacy $model 'legacy model';Put $legacy $data 'legacy data'
+  Put $new $exe 'new exe'
+  Manifest $new 'v1.0.101' @($exe,$server,$unchanged,$added)
+  $full=Join-Path $root 'full.zip'
+  Zip $full $new @($exe,$server,$unchanged,$added) ''
+  $legacyBefore=(Get-Item (Join-Path $legacy $unchanged)).LastWriteTimeUtc
+  & (Join-Path $PSScriptRoot 'Update-KtavYad.ps1') -Root $legacy -TestZip $full
+  if((Get-Content (Join-Path $legacy 'update-manifest.json') -Raw | ConvertFrom-Json).version -ne 'v1.0.101'){throw 'Legacy update did not establish version manifest'}
+  if([IO.File]::ReadAllText((Join-Path $legacy $exe)) -ne 'new exe' -or [IO.File]::ReadAllText((Join-Path $legacy $model)) -ne 'legacy model' -or [IO.File]::ReadAllText((Join-Path $legacy $data)) -ne 'legacy data'){throw 'Legacy update failed or changed local data'}
+  if((Get-Item (Join-Path $legacy $unchanged)).LastWriteTimeUtc -ne $legacyBefore){throw 'Legacy unchanged file was replaced'}
+  Write-Host 'Legacy upgrade fixture passed without any preinstalled updater or manifest.'
   Write-Host 'Incremental updater fixture passed: changes, unchanged files, obsolete files, model, data, version, corrupt ZIP.'
 }finally{Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue}
