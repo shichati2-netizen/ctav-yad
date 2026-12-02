@@ -1,4 +1,4 @@
-﻿param([string]$Root=$PSScriptRoot,[ValidateSet('online','local')][string]$Mode='local',[int]$AppPid=0,[int]$ServerPid=0)
+﻿param([string]$Root=$PSScriptRoot,[ValidateSet('online','local')][string]$Mode='local',[int]$AppPid=0,[int]$ServerPid=0,[string]$TestZip="")
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -101,14 +101,17 @@ function Download-Asset($asset,[string]$dest){
 }
 function Run-Update{
   $work=Join-Path $root ('.update-'+[Guid]::NewGuid().ToString('N'))
-  $archive=$null;$keepBackup=$false
+  $archive=$null;$keepBackup=$false;$lock=$null
   try{
     if(-not (Test-Path -LiteralPath (Join-Path $root 'Application/KtavYad.exe'))){throw 'KtavYad application folder not found'}
     foreach($idToWait in @($AppPid,$ServerPid)){
       if($idToWait -gt 0){$proc=Get-Process -Id $idToWait -ErrorAction SilentlyContinue;if($proc -and -not $proc.WaitForExit(30000)){throw 'Close KtavYad before updating'}}
     }
+    $lockPath=Join-Path $root '.update.lock'
+    $lock=[IO.File]::Open($lockPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     New-Item -ItemType Directory -Path $work | Out-Null
-    if($Mode -eq 'online'){
+    if($TestZip){$zipPath=$TestZip}
+    elseif($Mode -eq 'online'){
       Progress-Update 0 'בודק גרסה חדשה ב-GitHub...'
       $release=Invoke-RestMethod -Uri 'https://api.github.com/repos/shichati2-netizen/ctav-yad/releases/latest' -Headers @{'User-Agent'='KtavYad-Updater/1.0'} -TimeoutSec 30
       $targetVersion=[string]$release.tag_name
@@ -138,7 +141,7 @@ function Run-Update{
     $versions.Text="גרסה נוכחית: $current    |    גרסה חדשה: $($new.version)"
     if($Mode -eq 'online' -and $new.version -ne $targetVersion){throw 'Release and manifest versions differ'}
     if($current -match '^v1\.0\.\d+$' -and [version]$new.version.Substring(1) -le [version]$current.Substring(1)){throw 'Update must be newer than the installed version'}
-    if($Mode -eq 'local'){
+    if($Mode -eq 'local' -and -not $TestZip){
       $answer=[Windows.Forms.MessageBox]::Show($form,"לעדכן מגרסה $current לגרסה $($new.version)?",'KtavYad',[Windows.Forms.MessageBoxButtons]::OKCancel)
       if($answer -ne 'OK'){$status.Text='העדכון בוטל.';return}
     }
@@ -213,12 +216,15 @@ function Run-Update{
   }catch{
     $status.Text="העדכון נכשל: "+$_.Exception.Message
     if($keepBackup){$status.Text+=" — גיבוי לשחזור: $backup"}
+    if($TestZip){throw}
     [Windows.Forms.MessageBox]::Show($form,$status.Text,'KtavYad - שגיאה') | Out-Null
   }finally{
     if($archive){$archive.Dispose()}
     if(-not $keepBackup -and (Test-Path -LiteralPath $work)){Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue}
+    if($lock){$lock.Dispose();Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue}
     $script:busy=$false;$close.Enabled=$true
   }
 }
+if($TestZip){Run-Update;return}
 $form.Add_Shown({Run-Update})
 [void]$form.ShowDialog()
