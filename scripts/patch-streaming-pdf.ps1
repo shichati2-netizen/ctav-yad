@@ -1,6 +1,8 @@
 param([Parameter(Mandatory=$true)][string]$Source)
 $ErrorActionPreference='Stop'
 function Replace-Required([string]$text,[string]$old,[string]$new){
+  $old=$old.Replace([string][char]13,'')
+  $new=$new.Replace([string][char]13,'')
   if(-not $text.Contains($old)){throw "Streaming patch anchor missing: $old"}
   return $text.Replace($old,$new)
 }
@@ -256,5 +258,5 @@ $c=Replace-Required $c '<button onClick={exportText}' @'
                 <button onClick={exportText}
 '@
 # Keep navigation from replacing the currently processing document.
-$c=Replace-Required $c '    async (id: number) => {' '    async (id: number) => { if (processingRef.current) return;'
+$c=Replace-Required $c '    async (id: number) => {' '    async (id: number) => { if (processingRef.current) return; setLivePages([]); setLiveText([]);'
 Set-Content -LiteralPath $component -Value $c -Encoding utf8
