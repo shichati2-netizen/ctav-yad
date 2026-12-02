@@ -570,6 +570,12 @@ function setUpdateMenu() {
   ]));
 }
 app.whenReady().then(async()=>{
+  const updateLock = path.join(path.dirname(path.dirname(process.execPath)), ".update.lock");
+  if (fs.existsSync(updateLock)) {
+    dialog.showErrorBox("עדכון תוכנה", "מנגנון העדכון פעיל או שעדכון קודם נקטע. יש לסיים את העדכון לפני הפעלת התוכנה.");
+    app.quit();
+    return;
+  }
   mainWindow=new BrowserWindow({width:1280,height:900,minWidth:900,minHeight:650,show:process.env.CTAV_SMOKE_TEST!=="1" || !!process.env.CTAV_SMOKE_TEST_PICKER_MARKER,
     autoHideMenuBar:false,title:"כתב יד — v"+app.getVersion(),backgroundColor:"#111827",
     webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true}});
