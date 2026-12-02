@@ -1,0 +1,209 @@
+name: Publish GLM exp41 model switcher v4 update only
+on:
+  push:
+    branches: [feature/model-switcher-update]
+    paths: ['.github/workflows/model-switcher-v4.yml','scripts/model-switcher-v4.cjs','scripts/test-model-switcher-v4.cjs','scripts/glm-exp41-worker.py']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ctav-model-switcher-v4
+  cancel-in-progress: true
+jobs:
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 100
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_TAG: v1.0.67
+      UPDATE_TAG: model-switcher-update-v4-glm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Obtain original portable build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download $env:BASE_TAG --repo $env:GITHUB_REPOSITORY --pattern KtavYad-Windows.zip
+          if ($LASTEXITCODE) { throw 'Base release download failed' }
+          Expand-Archive KtavYad-Windows.zip -DestinationPath original -Force
+      - name: Construct update against exact released launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = 'original/KtavYad/Application/resources/app'
+          $main = Join-Path $app 'electron-main.cjs'
+          if (!(Test-Path -LiteralPath $main)) { throw 'Released launcher path not found' }
+          $baseHash = (Get-FileHash $main -Algorithm SHA256).Hash
+          $text = Get-Content $main -Raw
+          $old = 'await mainWindow.loadURL(baseUrl)'
+          if ([regex]::Matches($text,[regex]::Escape($old)).Count -ne 1) { throw 'Released launcher does not contain exactly one expected loadURL anchor' }
+          $replacement = 'await mainWindow.loadURL(await require("./model-switcher.cjs").attach({mainWindow,dataRoot,appRoot,baseUrl}))'
+          $text = $text.Replace($old,$replacement)
+          New-Item -ItemType Directory -Force update/payload | Out-Null
+          Set-Content update/payload/electron-main.cjs $text -Encoding utf8
+          Copy-Item scripts/model-switcher-v4.cjs update/payload/model-switcher.cjs
+          Copy-Item scripts/Update-KtavYad.ps1 update/payload/Update-KtavYad.ps1
+          Copy-Item scripts/glm-exp41-worker.py update/payload/glm-exp41-worker.py
+          node --check update/payload/electron-main.cjs
+          if ($LASTEXITCODE) { throw 'Launcher syntax invalid' }
+          node --check update/payload/model-switcher.cjs
+          if ($LASTEXITCODE) { throw 'Switcher syntax invalid' }
+          $baseHash | Set-Content update/base.sha256 -Encoding ascii
+          @'
+          param([string]$Root)
+          $ErrorActionPreference = 'Stop'
+          if (!$Root) {
+            Add-Type -AssemblyName System.Windows.Forms
+            $picker = New-Object System.Windows.Forms.FolderBrowserDialog
+            $picker.Description = 'Select the extracted KtavYad folder (contains Application)'
+            if ($picker.ShowDialog() -ne 'OK') { exit }
+            $Root = $picker.SelectedPath
+          }
+          $app = Join-Path $Root 'Application/resources/app'
+          if (!(Test-Path (Join-Path $app 'electron-main.cjs'))) { $app = Join-Path $Root 'resources/app' }
+          $main = Join-Path $app 'electron-main.cjs'
+          if (!(Test-Path $main)) { throw 'KtavYad launcher not found. Choose the KtavYad or Application folder.' }
+          if (Get-Process -Name KtavYad -ErrorAction SilentlyContinue) { throw 'Close KtavYad before installing the update.' }
+          $expected = (Get-Content (Join-Path $PSScriptRoot 'base.sha256') -Raw).Trim()
+          $backup = "$main.pre-model-switcher.bak"
+          $helper = Join-Path $app 'model-switcher.cjs'
+          $newLauncher = Join-Path $PSScriptRoot 'payload/electron-main.cjs'
+          $newHelper = Join-Path $PSScriptRoot 'payload/model-switcher.cjs'
+          $currentHash = (Get-FileHash $main -Algorithm SHA256).Hash
+          $patchedHash = (Get-FileHash $newLauncher -Algorithm SHA256).Hash
+          if ($currentHash -ne $expected -and $currentHash -ne $patchedHash) {
+            throw 'This update requires original v1.0.67 or its model-switcher v1/v2/v3 update. No files changed.'
+          }
+          if (Test-Path $backup) {
+            if ((Get-FileHash $backup -Algorithm SHA256).Hash -ne $expected) { throw 'Original backup hash differs; no files changed.' }
+          } elseif ($currentHash -eq $expected) { Copy-Item $main $backup }
+          else { throw 'Original launcher backup missing; no files changed.' }
+          $rollback = "$main.pre-v2.bak"
+          $helperRollback = "$helper.pre-v3.bak"
+          $updater = Join-Path $app 'Update-KtavYad.ps1'
+          $updaterRollback = "$updater.pre-v3.bak"
+          $hadUpdater = Test-Path $updater
+          if ($hadUpdater) { Copy-Item $updater $updaterRollback -Force }
+          $newUpdater = Join-Path $PSScriptRoot 'payload/Update-KtavYad.ps1'
+          $worker = Join-Path $app 'glm-exp41-worker.py'
+          $newWorker = Join-Path $PSScriptRoot 'payload/glm-exp41-worker.py'
+          $hadWorker = Test-Path $worker
+          $workerBackup = "$worker.pre-v4.bak"
+          if ($hadWorker) { Copy-Item $worker $workerBackup -Force }
+          Copy-Item $main $rollback -Force
+          $hadHelper = Test-Path $helper
+          if ($hadHelper) { Copy-Item $helper $helperRollback -Force }
+          try {
+            Copy-Item $newWorker $worker -Force -ErrorAction Stop
+            Copy-Item $newUpdater $updater -Force -ErrorAction Stop
+            Copy-Item $newHelper $helper -Force -ErrorAction Stop
+            Copy-Item $newLauncher $main -Force -ErrorAction Stop
+            if ((Get-FileHash $main).Hash -ne (Get-FileHash $newLauncher).Hash -or (Get-FileHash $helper).Hash -ne (Get-FileHash $newHelper).Hash) { throw 'Copy verification failed' }
+          } catch {
+            Copy-Item $rollback $main -Force
+            if ($hadWorker) { Copy-Item $workerBackup $worker -Force } else { Remove-Item $worker -Force -ErrorAction SilentlyContinue }
+            if ($hadUpdater) { Copy-Item $updaterRollback $updater -Force } else { Remove-Item $updater -Force -ErrorAction SilentlyContinue }
+            if ($hadHelper) { Copy-Item $helperRollback $helper -Force } else { Remove-Item $helper -Force -ErrorAction SilentlyContinue }
+            throw
+          }
+          Write-Host 'Update applied. Start KtavYad.exe. Original launcher backup retained.'
+          '@ | Set-Content update/Install-Update.ps1 -Encoding utf8
+          @'
+          @echo off
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0Install-Update.ps1"
+          pause
+          '@ | Set-Content update/Install-Update.cmd -Encoding ascii
+          @'
+          Model switcher v4 for KtavYad v1.0.67 (original or v1/v2/v3 model-switcher installed). GLM exp41 uses separate native Safetensors model and offline Python runtime. Extract both model and runtime beside each other, choose GLM in Settings, select config.json, then activate.
+          Close KtavYad, extract this ZIP, run Install-Update.cmd, select the original KtavYad folder.
+          Open Settings, select the engine, pick its ONNX file with charset.json alongside, then click Activate. The active engine, running engine and last completed engine are displayed separately. The update button opens the releases page or a compatible local manifest-based ZIP updater. Model switcher patches still use Install-Update.cmd. Streaming NDJSON is supported.
+          Keep the Mishkefet backbone for the original engine; no automatic switch on model load failure. TrOCR uses experimental greedy CTC without LM fusion or self-training.
+          To restore, close the app, replace resources/app/electron-main.cjs with electron-main.cjs.pre-model-switcher.bak and delete model-switcher.cjs.
+          This update preserves existing data, documents, and model files. GLM-OCR is not supported.
+          '@ | Set-Content update/README.txt -Encoding utf8
+          Compress-Archive -Path update/* -DestinationPath KtavYad-Model-Switcher-Update.zip -Force
+      - name: Verify bundled dependencies and installer against copy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'original/KtavYad'
+          foreach ($p in @('Application/resources/runtime/node_modules/onnxruntime-node/package.json','Application/resources/runtime/node_modules/jpeg-js/package.json')) {
+            if (!(Test-Path (Join-Path $base $p))) { throw "Missing runtime dependency $p" }
+          }
+          & ./update/Install-Update.ps1 -Root $base
+          if (!(Test-Path "$base/Application/resources/app/model-switcher.cjs")) { throw 'Installer failed to copy helper' }
+          if (!(Test-Path "$base/Application/resources/app/electron-main.cjs.pre-model-switcher.bak")) { throw 'Installer failed to retain backup' }
+          if ((Get-FileHash "$base/Application/resources/app/electron-main.cjs").Hash -ne (Get-FileHash update/payload/electron-main.cjs).Hash) { throw 'Patched launcher mismatch' }
+      - name: Verify upgrade from v1 and repeated installation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'original/KtavYad'
+          $helper = "$base/Application/resources/app/model-switcher.cjs"
+          # The v1 launcher has the same patched hash; replace only the helper with v1.
+          Copy-Item scripts/model-switcher.cjs $helper -Force
+          & ./update/Install-Update.ps1 -Root $base
+          if ((Get-FileHash $helper).Hash -ne (Get-FileHash scripts/model-switcher-v4.cjs).Hash) { throw 'v1 upgrade failed' }
+          Copy-Item scripts/model-switcher-v3.cjs $helper -Force
+          & ./update/Install-Update.ps1 -Root "$base/Application"
+          if (!(Test-Path "$base/Application/resources/app/Update-KtavYad.ps1")) { throw 'Updater script missing' }
+          if ((Get-FileHash $helper).Hash -ne (Get-FileHash scripts/model-switcher-v4.cjs).Hash) { throw 'repeat update failed' }
+      - name: Verify actual model routing and inference
+        shell: pwsh
+        timeout-minutes: 75
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'original/KtavYad/Application'
+          gh release download handwriting-onnx-models-20261202 --repo shichati2-netizen/-22 --pattern Hebrew-Handwriting-ONNX.zip
+          if ($LASTEXITCODE) { throw 'Model bundle unavailable' }
+          Expand-Archive Hebrew-Handwriting-ONNX.zip -DestinationPath model-test -Force
+          $model = 'model-test/Hebrew-Handwriting-ONNX/TrOCR-Hebrew-Base-and-Large'
+          $env:PATH = "$(Resolve-Path $base);$env:PATH"
+          $modelRepo='shichati2-netizen/-22'
+          $tag='glm-exp41-hebrew-native-20261202'
+          $deadline=(Get-Date).AddMinutes(55)
+          do {
+            gh release view $tag --repo $modelRepo *> $null
+            if ($LASTEXITCODE -eq 0) { break }
+            if ((Get-Date) -gt $deadline) { throw 'Verified GLM model release not yet available' }
+            Start-Sleep 30
+          } while ($true)
+          gh release download $tag --repo $modelRepo --pattern 'GLM-OCR-*.zip*' --pattern SHA256SUMS.txt --dir glm-download
+          if ($LASTEXITCODE) { throw 'GLM model release download failed' }
+          foreach ($line in Get-Content glm-download/SHA256SUMS.txt) {
+            if ($line -notmatch '^([a-f0-9]{64})  (.+)
+          if ($LASTEXITCODE) { throw 'Real model switching or inference failed' }
+      - name: Publish update only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release view $env:UPDATE_TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { throw 'Update tag already exists; refusing overwrite' }
+          gh release create $env:UPDATE_TAG KtavYad-Model-Switcher-Update.zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'KtavYad v1.0.67 - GLM Hebrew exp41 support v4' --latest=false --notes 'Regular update-only release for v1.0.67 including previous model switcher versions. Adds local GLM-OCR Hebrew exp41 using the original Safetensors checkpoint and separate offline Windows runtime. Actual GLM and TrOCR OCR routing tests required. No models in the update ZIP; no full application build. ONNX conversion not included.'
+          if ($LASTEXITCODE) { throw 'Release upload failed' }
+) { throw 'Invalid GLM checksum manifest' }
+            if ((Get-FileHash (Join-Path glm-download $Matches[2]) -Algorithm SHA256).Hash -ne $Matches[1]) { throw 'GLM asset checksum mismatch' }
+          }
+          foreach ($name in @('GLM-OCR-Hebrew-exp41','GLM-OCR-Runtime')) {
+            $zip="glm-download/$name.zip"
+            if (!(Test-Path $zip)) {
+              $parts=Get-ChildItem "glm-download/$name.zip.part*" | Sort-Object Name
+              if (!$parts) { throw "Missing $name archive" }
+              $out=[IO.File]::Create((Join-Path $PWD $zip))
+              try { foreach ($part in $parts) { $stream=$part.OpenRead(); try {$stream.CopyTo($out)} finally {$stream.Dispose()} } } finally {$out.Dispose()}
+            }
+            Expand-Archive $zip -DestinationPath glm-test -Force
+          }
+          node scripts/test-model-switcher-v4.cjs "$base/resources/runtime" $model "$base/resources/app/model-switcher.cjs" glm-test/GLM-OCR-Hebrew-exp41
+          if ($LASTEXITCODE) { throw 'Real model switching or inference failed' }
+      - name: Publish update only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release view $env:UPDATE_TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { throw 'Update tag already exists; refusing overwrite' }
+          gh release create $env:UPDATE_TAG KtavYad-Model-Switcher-Update.zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'KtavYad v1.0.67 - model switcher update v3' --latest=false --notes 'Update-only for v1.0.67 or model-switcher v1/v2. Explicit active, running and last-completed OCR engine; visible software update button; real Base/Large ONNX routing tests required. Local updater supports manifest ZIPs; small patches use Install-Update.cmd. Language-model integration and recognition accuracy are not verified. Regular release, intentionally not marked latest so the complete application remains discoverable.'
+          if ($LASTEXITCODE) { throw 'Release upload failed' }
