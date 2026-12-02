@@ -122,7 +122,7 @@ jobs:
           Open Settings, select the engine, pick its ONNX file with charset.json alongside, then click Activate. The active engine, running engine and last completed engine are displayed separately. The update button opens the releases page or a compatible local manifest-based ZIP updater. Model switcher patches still use Install-Update.cmd. Streaming NDJSON is supported.
           Keep the Mishkefet backbone for the original engine; no automatic switch on model load failure. TrOCR uses experimental greedy CTC without LM fusion or self-training.
           To restore, close the app, replace resources/app/electron-main.cjs with electron-main.cjs.pre-model-switcher.bak and delete model-switcher.cjs.
-          This update preserves existing data, documents, and model files. GLM-OCR is not supported.
+          This update preserves existing data, documents, and model files. GLM-OCR exp41 runs locally via its separate runtime; ONNX conversion is not included.
           '@ | Set-Content update/README.txt -Encoding utf8
           Compress-Archive -Path update/* -DestinationPath KtavYad-Model-Switcher-Update.zip -Force
       - name: Verify bundled dependencies and installer against copy
@@ -174,18 +174,9 @@ jobs:
           gh release download $tag --repo $modelRepo --pattern 'GLM-OCR-*.zip*' --pattern SHA256SUMS.txt --dir glm-download
           if ($LASTEXITCODE) { throw 'GLM model release download failed' }
           foreach ($line in Get-Content glm-download/SHA256SUMS.txt) {
-            if ($line -notmatch '^([a-f0-9]{64})  (.+)
-          if ($LASTEXITCODE) { throw 'Real model switching or inference failed' }
-      - name: Publish update only
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          gh release view $env:UPDATE_TAG --repo $env:GITHUB_REPOSITORY *> $null
-          if ($LASTEXITCODE -eq 0) { throw 'Update tag already exists; refusing overwrite' }
-          gh release create $env:UPDATE_TAG KtavYad-Model-Switcher-Update.zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'KtavYad v1.0.67 - GLM Hebrew exp41 support v4' --latest=false --notes 'Regular update-only release for v1.0.67 including previous model switcher versions. Adds local GLM-OCR Hebrew exp41 using the original Safetensors checkpoint and separate offline Windows runtime. Actual GLM and TrOCR OCR routing tests required. No models in the update ZIP; no full application build. ONNX conversion not included.'
-          if ($LASTEXITCODE) { throw 'Release upload failed' }
-) { throw 'Invalid GLM checksum manifest' }
-            if ((Get-FileHash (Join-Path glm-download $Matches[2]) -Algorithm SHA256).Hash -ne $Matches[1]) { throw 'GLM asset checksum mismatch' }
+            if ($line -notmatch '^([a-f0-9]{64})  (.+)$') { throw 'Invalid GLM checksum manifest' }
+            $expectedHash=$Matches[1]; $filename=$Matches[2]
+            if ((Get-FileHash (Join-Path glm-download $filename) -Algorithm SHA256).Hash -ne $expectedHash) { throw 'GLM asset checksum mismatch' }
           }
           foreach ($name in @('GLM-OCR-Hebrew-exp41','GLM-OCR-Runtime')) {
             $zip="glm-download/$name.zip"
@@ -205,5 +196,5 @@ jobs:
           $ErrorActionPreference = 'Stop'
           gh release view $env:UPDATE_TAG --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) { throw 'Update tag already exists; refusing overwrite' }
-          gh release create $env:UPDATE_TAG KtavYad-Model-Switcher-Update.zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'KtavYad v1.0.67 - model switcher update v3' --latest=false --notes 'Update-only for v1.0.67 or model-switcher v1/v2. Explicit active, running and last-completed OCR engine; visible software update button; real Base/Large ONNX routing tests required. Local updater supports manifest ZIPs; small patches use Install-Update.cmd. Language-model integration and recognition accuracy are not verified. Regular release, intentionally not marked latest so the complete application remains discoverable.'
+          gh release create $env:UPDATE_TAG KtavYad-Model-Switcher-Update.zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'KtavYad v1.0.67 - GLM Hebrew exp41 support v4' --latest=false --notes 'Regular update-only release for v1.0.67 including previous model switcher versions. Adds local GLM-OCR Hebrew exp41 using the original Safetensors checkpoint and separate offline Windows runtime. Actual GLM and TrOCR OCR routing tests required. No models in the update ZIP; no full application build. ONNX conversion not included.'
           if ($LASTEXITCODE) { throw 'Release upload failed' }
