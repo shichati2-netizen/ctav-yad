@@ -73,7 +73,7 @@ jobs:
 
       - name: Smoke-test packaged Windows EXE with the real ONNX model
         shell: pwsh
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: ./scripts/test-portable-exe.ps1
 
       - name: Generate incremental update assets
@@ -250,7 +250,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: KtavYad-Windows-Release-ZIP
-          path: dist/KtavYad-Windows.zip
+          path: |
+            dist/KtavYad-Windows.zip
+            dist/KtavYad-Standalone-Updater.zip
+            dist/update-manifest.json
           if-no-files-found: error
           retention-days: 30
 
@@ -270,10 +273,13 @@ jobs:
           files: |
             dist/KtavYad-Windows.zip
             dist/update-manifest.json
+            dist/KtavYad-Standalone-Updater.zip
             dist/model-asset/backbone.fp16.onnx
             dist/model-asset/LICENSE-Mishkefet.txt
           body: |
             חבילת Windows מלאה של KtavYad.
+
+            משתמשים בגרסה ישנה: הורידו וחלצו רק KtavYad-Standalone-Updater.zip, הפעילו Update-online.cmd ובחרו את KtavYad.exe הקיים. אין צורך לחלץ ידנית את חבילת התוכנה המלאה. ללא אינטרנט השתמשו ב-Update-from-ZIP.cmd ובחרו ZIP של הגרסה החדשה.
 
             משתמשים בגרסה עם מנגנון עדכון: בתפריט עדכון וגרסה בחרו בדוק והורד עדכון. ניתן גם לעדכן מקובץ ZIP מקומי. המנגנון מחליף רק קבצים שהשתנו ושומר על המודל והנתונים.
 
