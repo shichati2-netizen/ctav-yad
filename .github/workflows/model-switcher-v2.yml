@@ -2,7 +2,7 @@ name: Publish model switcher v2 update only
 on:
   push:
     branches: [feature/model-switcher-update]
-    paths: ['.github/workflows/model-switcher-v2.yml','scripts/model-switcher-v2.cjs']
+    paths: ['.github/workflows/model-switcher-v2.yml','scripts/model-switcher-v2.cjs','scripts/test-model-switcher-v2.cjs']
   workflow_dispatch:
 permissions:
   contents: write
@@ -133,6 +133,19 @@ jobs:
           if ((Get-FileHash $helper).Hash -ne (Get-FileHash scripts/model-switcher-v2.cjs).Hash) { throw 'v1 upgrade failed' }
           & ./update/Install-Update.ps1 -Root "$base/Application"
           if ((Get-FileHash $helper).Hash -ne (Get-FileHash scripts/model-switcher-v2.cjs).Hash) { throw 'repeat update failed' }
+      - name: Verify actual model routing and inference
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'original/KtavYad/Application'
+          gh release download handwriting-onnx-models-20261202 --repo shichati2-netizen/-22 --pattern Hebrew-Handwriting-ONNX.zip
+          if ($LASTEXITCODE) { throw 'Model bundle unavailable' }
+          Expand-Archive Hebrew-Handwriting-ONNX.zip -DestinationPath model-test -Force
+          $model = 'model-test/Hebrew-Handwriting-ONNX/TrOCR-Hebrew-Base-and-Large'
+          $env:PATH = "$(Resolve-Path $base);$env:PATH"
+          node scripts/test-model-switcher-v2.cjs "$base/resources/runtime" $model "$base/resources/app/model-switcher.cjs"
+          if ($LASTEXITCODE) { throw 'Real model switching or inference failed' }
       - name: Publish update only
         shell: pwsh
         run: |
