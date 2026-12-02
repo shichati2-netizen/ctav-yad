@@ -238,6 +238,14 @@ export default defineConfig({
 
 Set-Location $source
 Invoke-Checked "npm" @("install", "--no-audit", "--no-fund") "npm install failed."
+Invoke-Checked "npm" @("install", "pdfjs-dist@4.10.38", "--save-exact", "--no-audit", "--no-fund") "Installing local PDF renderer failed."
+$pdfPublic = Join-Path $source "public/pdfjs"
+New-Item -ItemType Directory -Force -Path $pdfPublic | Out-Null
+Copy-Item -LiteralPath (Join-Path $source "node_modules/pdfjs-dist/build/pdf.worker.min.mjs") -Destination $pdfPublic -Force
+foreach ($dir in @("cmaps","standard_fonts")) {
+  Copy-Item -LiteralPath (Join-Path $source "node_modules/pdfjs-dist/$dir") -Destination $pdfPublic -Recurse -Force
+}
+
 Invoke-Checked "npm" @("install", "@electric-sql/pglite", "--save", "--no-audit", "--no-fund") "Installing PGlite failed."
 Invoke-Checked "npm" @("install", "onnxruntime-node@latest", "--save", "--no-audit", "--no-fund") "Updating ONNX Runtime failed."
 Invoke-Checked "npm" @("ls", "onnxruntime-node") "Could not verify ONNX Runtime package version."
@@ -784,6 +792,8 @@ $bannerRegex = [regex]::new($bannerPattern)
 if (-not $bannerRegex.IsMatch($componentText)) { throw "Could not find TranscriberApp header insertion point (line-ending independent match)." }
 $componentText = $bannerRegex.Replace($componentText, $bannerMarkup.Trim(), 1)
 Set-Content -Path $componentFile -Value $componentText -Encoding utf8
+& (Join-Path $env:GITHUB_WORKSPACE "scripts/patch-streaming-pdf.ps1") -Source $source
+
 
 $env:CTAV_BUILD_MODE = "1"
 $env:NEXT_TELEMETRY_DISABLED = "1"
