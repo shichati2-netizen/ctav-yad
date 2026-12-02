@@ -72,6 +72,12 @@ jobs:
         timeout-minutes: 10
         run: ./scripts/test-portable-exe.ps1
 
+      - name: Generate incremental update assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/New-UpdateAssets.ps1 -PackageRoot dist/KtavYad -Version "v1.0.$env:GITHUB_RUN_NUMBER"
+
       - name: Create and verify application ZIP
         shell: pwsh
         run: |
@@ -170,6 +176,8 @@ jobs:
             }
             Write-Host "ZIP contains $($aliasNames.Count) Turbopack alias wrappers: $($aliasNames -join ', ')"
             $requiredEntries = @(
+              "KtavYad/update-manifest.json"
+              "KtavYad/Update-KtavYad.ps1"
               "KtavYad/README-Model.txt"
               "KtavYad/Application/KtavYad.exe"
               "KtavYad/Application/resources/runtime/server.js"
@@ -257,10 +265,13 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/KtavYad-Windows.zip
+            dist/update-manifest.json
             dist/model-asset/backbone.fp16.onnx
             dist/model-asset/LICENSE-Mishkefet.txt
           body: |
             חבילת Windows מלאה של KtavYad.
+
+            משתמשים בגרסה עם מנגנון עדכון: בתפריט עדכון וגרסה בחרו בדוק והורד עדכון. ניתן גם לעדכן מקובץ ZIP מקומי. המנגנון מחליף רק קבצים שהשתנו ושומר על המודל והנתונים.
 
             **התקנה והפעלה**
             1. הורידו וחלצו את KtavYad-Windows.zip.
@@ -269,3 +280,15 @@ jobs:
 
             קובץ המודל הגדול מצורף בנפרד ל-Release בשם backbone.fp16.onnx ואינו נכלל ב-ZIP. קובצי העזר הקטנים כלולים בחבילה.
             רישיון המודל: CC BY-NC-SA 4.0; שימוש מסחרי אסור. קובץ הרישיון מצורף בנפרד.
+
+      - name: Attach differential update when available
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $delta = Get-ChildItem -Path dist -Filter 'KtavYad-Update-from-*.zip' -File
+          foreach ($file in $delta) {
+            & gh release upload "v1.0.$env:GITHUB_RUN_NUMBER" $file.FullName --repo $env:GITHUB_REPOSITORY
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to upload differential update' }
+          }
