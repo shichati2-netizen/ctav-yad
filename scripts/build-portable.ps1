@@ -381,7 +381,31 @@ function getDataRoot() {
   }
   return path.join(app.getPath("userData"), "data");
 }
+let activeModelPath = null;
+function modelPreferenceFile(dataRoot) { return path.join(dataRoot, "selected-model.json"); }
+function readableOnnx(file) {
+  try { return typeof file === "string" && path.extname(file).toLowerCase() === ".onnx" && fs.statSync(file).isFile() && fs.statSync(file).size > 0 && (fs.accessSync(file, fs.constants.R_OK), true); } catch { return false; }
+}
+async function chooseExternalModel() {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "בחירת קובץ מודל זיהוי", buttonLabel: "בחר מודל", properties: ["openFile"],
+    filters: [{name:"ONNX",extensions:["onnx"]},{name:"כל הקבצים",extensions:["*"]}]
+  });
+  if (result.canceled) return;
+  const file = result.filePaths[0];
+  if (!readableOnnx(file)) { dialog.showErrorBox("מודל לא מתאים","יש לבחור קובץ ONNX נגיש ולא ריק."); return; }
+  const answer = await dialog.showMessageBox(mainWindow,{type:"question",message:"להחליף מודל ולהפעיל מחדש את התוכנה?",detail:file,buttons:["החלף והפעל מחדש","ביטול"],defaultId:1,cancelId:1});
+  if(answer.response!==0)return;
+  const root=getDataRoot(); fs.mkdirSync(root,{recursive:true});
+  fs.writeFileSync(modelPreferenceFile(root),JSON.stringify({path:path.resolve(file)}),"utf8");
+  app.relaunch({execPath:process.env.PORTABLE_EXECUTABLE_FILE || process.execPath}); app.quit();
+}
 async function ensureModelFile(exeDir, dataRoot) {
+  try {
+    const saved=JSON.parse(fs.readFileSync(modelPreferenceFile(dataRoot),"utf8")).path;
+    if(readableOnnx(saved))return saved;
+    await dialog.showMessageBox(mainWindow,{type:"warning",message:"המודל שנבחר אינו נגיש. בחר מודל אחר או השתמש במודל המקומי.",buttons:["אישור"]});
+  } catch {}
   const preferred = path.join(exeDir, "models", "mishkefet", "backbone.fp16.onnx");
   const dataFallback = path.join(dataRoot, "models", "mishkefet", "backbone.fp16.onnx");
   const minimumBytes = 50 * 1024 * 1024;
@@ -419,7 +443,7 @@ async function ensureModelFile(exeDir, dataRoot) {
   }
 
   while (!quitting) {
-    setStatus("נדרש קובץ מודל להפעלת זיהוי כתב היד. בחר את backbone.fp16.onnx...");
+    setStatus("נדרש קובץ מודל להפעלת זיהוי כתב היד. בחר קובץ ONNX...");
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
       mainWindow.focus();
@@ -427,7 +451,7 @@ async function ensureModelFile(exeDir, dataRoot) {
     }
 
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: "נדרש לבחור את מודל הזיהוי — backbone.fp16.onnx",
+      title: "בחירת קובץ מודל ONNX",
       buttonLabel: "בחר קובץ מודל",
       properties: ["openFile"],
       filters: [{ name: "Mishkefet ONNX model", extensions: ["onnx"] }]
@@ -438,7 +462,7 @@ async function ensureModelFile(exeDir, dataRoot) {
         type: "warning",
         title: "נדרש קובץ מודל להפעלה",
         message: "לא נבחר קובץ מודל. התוכנה אינה יכולה להפעיל את מנוע הזיהוי בלעדיו.",
-        detail: "בחר את backbone.fp16.onnx או צא מהתוכנה והפעל אותה שוב לאחר הורדת המודל.",
+        detail: "בחר קובץ ONNX או צא מהתוכנה והפעל אותה שוב לאחר הורדת המודל.",
         buttons: ["בחירת קובץ", "יציאה מהתוכנה"],
         defaultId: 0,
         cancelId: 1,
@@ -459,69 +483,13 @@ async function ensureModelFile(exeDir, dataRoot) {
       continue;
     }
 
-    let sourceStat;
-    try {
-      sourceStat = fs.statSync(selected);
-    } catch {
-      await dialog.showMessageBox(mainWindow, {
-        type: "error",
-        title: "לא ניתן לקרוא את הקובץ",
-        message: "הקובץ שנבחר אינו נגיש. בחר קובץ אחר.",
-        buttons: ["נסה שוב"]
-      });
+    if (!readableOnnx(selected)) {
+      await dialog.showMessageBox(mainWindow,{type:"error",message:"קובץ המודל אינו נגיש או ריק.",buttons:["נסה שוב"]});
       continue;
     }
-    if (!sourceStat.isFile() || sourceStat.size < minimumBytes) {
-      await dialog.showMessageBox(mainWindow, {
-        type: "error",
-        title: "קובץ מודל לא תקין",
-        message: "הקובץ שנבחר קטן מדי. יש לבחור את backbone.fp16.onnx המלא.",
-        detail: "גודל הקובץ צריך להיות לפחות 50 MB.",
-        buttons: ["נסה שוב"]
-      });
-      continue;
-    }
-
-    let destination = preferred;
-    try {
-      fs.mkdirSync(path.dirname(destination), { recursive: true });
-      if (selected !== path.resolve(destination)) {
-        await fs.promises.copyFile(selected, destination);
-      }
-    } catch (preferredError) {
-      // Protected installation paths may be read-only: use the per-user folder.
-      destination = dataFallback;
-      try {
-        fs.mkdirSync(path.dirname(destination), { recursive: true });
-        if (selected !== path.resolve(destination)) {
-          await fs.promises.copyFile(selected, destination);
-        }
-      } catch (fallbackError) {
-        const message = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
-        await dialog.showMessageBox(mainWindow, {
-          type: "error",
-          title: "שמירת קובץ המודל נכשלה",
-          message: "לא ניתן להעתיק את המודל למחשב.",
-          detail: message,
-          buttons: ["נסה שוב"]
-        });
-        continue;
-      }
-    }
-
-    if (!isUsable(destination) || fs.statSync(destination).size !== sourceStat.size) {
-      await dialog.showMessageBox(mainWindow, {
-        type: "error",
-        title: "העתקת המודל לא הושלמה",
-        message: "הקובץ שהועתק אינו תקין או שההעתקה נקטעה. נסה לבחור את הקובץ שוב.",
-        buttons: ["נסה שוב"]
-      });
-      try { fs.unlinkSync(destination); } catch {}
-      continue;
-    }
-
-    setStatus("קובץ המודל נשמר בהצלחה. מפעיל את מנוע הזיהוי...");
-    return destination;
+    fs.mkdirSync(dataRoot,{recursive:true});
+    fs.writeFileSync(modelPreferenceFile(dataRoot),JSON.stringify({path:selected}),"utf8");
+    return selected;
   }
   return null;
 }
@@ -574,6 +542,11 @@ function setUpdateMenu() {
       {type:"separator"},
       {role:"quit",label:"יציאה"}
     ]},
+    {label:"בחירת קובץ מודל",submenu:[
+      {label:"בחר קובץ מודל…",click:()=>chooseExternalModel().catch(e=>dialog.showErrorBox("בחירת מודל",e.message))},
+      {label:activeModelPath ? "מודל שנבחר: "+path.basename(activeModelPath) : "טרם נבחר מודל",enabled:false},
+      {label:"הצג נתיב מודל",click:()=>dialog.showMessageBox(mainWindow,{message:activeModelPath||"טרם נבחר מודל",buttons:["אישור"]})}
+    ]},
     {label:"תצוגה",submenu:[{role:"reload",label:"רענן"},{role:"togglefullscreen",label:"מסך מלא"}]}
   ]));
 }
@@ -607,6 +580,8 @@ app.whenReady().then(async()=>{
       app.quit();
       return;
     }
+    activeModelPath=selectedModelPath;
+    setUpdateMenu();
     const appRoot=path.join(process.resourcesPath,"runtime");
     const supportDir=path.join(appRoot,"models","mishkefet");
     for(const file of ["charset.json","charlm.bin","words.bin","head.bin"]) {
