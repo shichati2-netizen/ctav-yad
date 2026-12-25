@@ -1,0 +1,24 @@
+name: Import Mishkefet ONNX
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/import-mishkefet.yml'
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download model
+        run: |
+          curl --fail --location --retry 3 'https://huggingface.co/datasets/zoosha/mishkefet-rebuild-2/resolve/main/onnx/mishkefet_rebuild2.onnx' -o mishkefet_rebuild2.onnx
+          test -s mishkefet_rebuild2.onnx
+          sha256sum mishkefet_rebuild2.onnx
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view mishkefet-rebuild2 >/dev/null 2>&1 || gh release create mishkefet-rebuild2 --target "${GITHUB_SHA}" --title "Mishkefet Rebuild 2 ONNX" --notes "Model mirrored from https://huggingface.co/datasets/zoosha/mishkefet-rebuild-2"
+          gh release upload mishkefet-rebuild2 mishkefet_rebuild2.onnx --clobber
